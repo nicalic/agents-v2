@@ -1,14 +1,16 @@
-import { generateText, stepCountIs, tool, type ToolSet } from "ai";
+import {
+  generateText,
+  stepCountIs,
+  tool,
+  type ModelMessage,
+  type ToolSet,
+} from "ai";
 import { openai } from "@ai-sdk/openai";
 import z from "zod";
 
-import type {
-  EvalData,
-  SingleTurnResult,
-  MultiTurnEvalData,
-  MultiTurnResult,
-} from "./types.ts";
-import { buildMessages } from "./utils.ts";
+import type { EvalData, MultiTurnEvalData } from "./types.ts";
+import { buildMessages, buildMockedTools } from "./utils.ts";
+import { SYSTEM_PROMPT } from "../src/agent/system/prompt.ts";
 
 const DEFAULT_MODEL = "gpt-6-luna";
 
@@ -83,5 +85,59 @@ export const singleTurnExecutor = async (data: EvalData) => {
     toolCalls: calls,
     toolNames,
     selectedAny: toolNames.length > 0,
+  };
+};
+
+export const multiTurnWithMocks = async (data: MultiTurnEvalData) => {
+  const tools = buildMockedTools(data.mockTools);
+
+  const messages: ModelMessage[] = data.messages ?? [
+    {
+      role: "system",
+      content: SYSTEM_PROMPT,
+    },
+    {
+      role: "user",
+      content: data.prompt!,
+    },
+  ];
+
+  const result = await generateText({
+    messages,
+    model: openai(data.config?.model ?? DEFAULT_MODEL),
+    tools,
+    stopWhen: stepCountIs(data.config?.maxSteps ?? 20),
+  });
+
+  const allToolCalls: string[] = [];
+  const steps = result.steps.map((step) => {
+    const stepToolCalls = (step.toolCalls ?? []).map((tc) => {
+      allToolCalls.push(tc.toolName);
+
+      return {
+        toolName: tc.toolName,
+        args: "input" in tc ? tc.input : {},
+      };
+    });
+
+    const stepToolResults = (step.toolResults ?? []).map((tr) => ({
+      toolName: tr.toolName,
+      result: "results" in tr ? tr.results : tr,
+    }));
+
+    return {
+      toolCalls: stepToolCalls.length > 0 ? stepToolCalls : undefined,
+      toolResults: stepToolResults.length > 0 ? stepToolResults : undefined,
+      text: step.text || undefined,
+    };
+  });
+
+  const toolsUsed = [...new Set(allToolCalls)];
+
+  return {
+    text: result.text,
+    steps,
+    toolsUsed,
+    toolCallOrder: allToolCalls,
   };
 };
